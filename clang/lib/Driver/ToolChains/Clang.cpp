@@ -5369,6 +5369,11 @@ void Clang::ConstructJob(Compilation &C, const JobAction &Job,
       // Pass depscan related options to cc1depscan.
       Args.addAllArgs(CmdArgs, DepScanOpts);
 
+      Args.AddLastArg(CmdArgs, options::OPT_ftime_trace,
+                      options::OPT_ftime_trace_EQ);
+      Args.AddLastArg(CmdArgs, options::OPT_ftime_trace_granularity_EQ);
+      Args.AddLastArg(CmdArgs, options::OPT_ftime_trace_verbose);
+
       assert(Output.isFilename() && "Depscan needs to have file output");
       CmdArgs.push_back("-o");
       CmdArgs.push_back(Output.getFilename());
@@ -5417,6 +5422,12 @@ void Clang::ConstructJob(Compilation &C, const JobAction &Job,
         Out = OutPath.str();
       }
       CmdArgs.push_back(Args.MakeArgString(Out));
+    }
+    // FIXME: Like -o above, these options should come from -cc1depscan.
+    if (const char *Name = C.getTimeTraceFile(&JA)) {
+      CmdArgs.push_back(Args.MakeArgString("-ftime-trace=" + Twine(Name)));
+      Args.AddLastArg(CmdArgs, options::OPT_ftime_trace_granularity_EQ);
+      Args.AddLastArg(CmdArgs, options::OPT_ftime_trace_verbose);
     }
     // FIXME: Clean up this code and factor out the common logic (see the end of
     // the function)

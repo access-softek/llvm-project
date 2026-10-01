@@ -14,13 +14,28 @@
 #include "clang/Frontend/CompilerInvocation.h"
 #include "clang/Frontend/TextDiagnosticPrinter.h"
 #include "clang/Frontend/Utils.h"
+#include "clang/Options/OptionUtils.h"
+#include "clang/Options/Options.h"
+#include "llvm/Option/ArgList.h"
+#include "llvm/Option/OptTable.h"
 #include "llvm/Support/FileSystem.h"
 #include "llvm/Support/Path.h"
 #include "llvm/Support/Process.h"
 #include "llvm/Support/Program.h"
 #include "llvm/Support/StringSaver.h"
+#include "llvm/Support/TimeProfiler.h"
 
 using namespace clang;
+
+void clang::startTimeTraceIfRequested(const llvm::opt::ArgList &Args,
+                                      StringRef ProgName) {
+  if (!Args.hasArg(options::OPT_ftime_trace, options::OPT_ftime_trace_EQ) ||
+      llvm::timeTraceProfilerEnabled())
+    return;
+  llvm::timeTraceProfilerInitialize(
+      getLastArgIntValue(Args, options::OPT_ftime_trace_granularity_EQ, 500),
+      ProgName, Args.hasArg(options::OPT_ftime_trace_verbose));
+}
 
 static bool isSameProgram(StringRef clangCachePath, StringRef compilerPath) {
   using namespace llvm::sys;
@@ -47,6 +62,7 @@ static bool isSameProgram(StringRef clangCachePath, StringRef compilerPath) {
 static bool shouldCacheInvocation(ArrayRef<const char *> Args,
                                   IntrusiveRefCntPtr<DiagnosticsEngine> Diags,
                                   bool &SupportsMCCAS, bool &IsCOFF) {
+  llvm::TimeTraceScope TimeScope("shouldCacheInvocation");
   SmallVector<const char *, 128> CheckArgs(Args.begin(), Args.end());
   // Make sure "-###" is not present otherwise we won't get an object back.
   CheckArgs.erase(
@@ -316,6 +332,12 @@ clang::handleClangCacheInvocation(SmallVectorImpl<const char *> &Args,
     Args[0] = Saver.save(compilerPath).data();
 
   if (isSameProgram(clangCachePath, compilerPath)) {
+    // Start time tracing here to include shouldCacheInvocation in the trace.
+    unsigned MissingArgIndex, MissingArgCount;
+    llvm::opt::InputArgList ParsedArgs = getDriverOptTable().ParseArgs(
+        ArrayRef(Args).drop_front(), MissingArgIndex, MissingArgCount);
+    startTimeTraceIfRequested(ParsedArgs, clangCachePath);
+
     bool SupportsMCCAS = false, IsCOFF = false;
     if (!shouldCacheInvocation(Args, DiagsPtr, SupportsMCCAS, IsCOFF)) {
       if (Diags.hasErrorOccurred())
