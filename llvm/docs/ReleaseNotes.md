@@ -507,6 +507,15 @@ Performance enhancements:
 * `ObjectFile::createObjectFile` now correctly handles GOFF object files,
   routing them through `createGOFFObjectFile` instead of returning an error.
 
+* llvm-strings now supports the `-e` (`--encoding`) option and by default prints
+  non-ASCII strings it finds, using the system's configured character set. The
+  prior behavior can be restored by specifying `-es` (`--encoding=s`), which is
+  mostly useful on large files when the searched-for strings are known ahead of
+  time to be ASCII, as it searches faster and gives the user fewer results to
+  sift through. The `-eutf8` is also available to search for UTF-8 strings,
+  which is mostly useful on Windows where configuring the system to use UTF-8 is
+  more involved than setting an environment variable.
+
 ### Changes to LLDB
 
 * A new ``webinspector-wasm`` platform was added to list and attach to WebAssembly processes in Safari.
