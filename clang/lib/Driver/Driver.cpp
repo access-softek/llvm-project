@@ -5483,8 +5483,38 @@ static void markOffloadDeviceCC1JobsForParallelExecution(Compilation &C) {
     claimAndDiagnoseOffloadJobs(C.getDriver(), C.getArgs());
 }
 
+void Driver::createDepscanResponseFiles(Compilation &C) const {
+  llvm::StringMap<const char *> OnDiskPaths;
+  for (const auto &[FilenamePlaceholder, Params] : PendingDepscanResponseFiles)
+    OnDiskPaths[FilenamePlaceholder] =
+        CreateTempFile(C, Params.Prefix, Params.Suffix, Params.MultipleArchs,
+                       Params.BoundArch, Params.NeedUniqueDirectory);
+
+  // Put the created files in place of the file name placeholders.
+  for (auto &Job : C.getJobs()) {
+    auto Args = Job.getArguments();
+    bool Changed = false;
+    for (auto &Arg : Args) {
+      auto IsResponseFileArg = Arg && Arg[0] == '@';
+      auto *Path = OnDiskPaths.lookup(IsResponseFileArg ? Arg + 1 : Arg);
+      if (!Path)
+        continue;
+      Arg = IsResponseFileArg ? C.getArgs().MakeArgString(Twine("@") + Path)
+                              : Path;
+      Changed = true;
+    }
+    if (Changed)
+      Job.replaceArguments(std::move(Args));
+  }
+  ScannedCC1ArgsByResponseFile.clear();
+  PendingDepscanResponseFiles.clear();
+}
+
 void Driver::BuildJobs(Compilation &C) const {
   llvm::PrettyStackTraceString CrashInfo("Building compilation jobs");
+
+  ScannedCC1ArgsByResponseFile.clear();
+  PendingDepscanResponseFiles.clear();
 
   Arg *FinalOutput = C.getArgs().getLastArg(options::OPT_o);
 
@@ -5591,6 +5621,15 @@ void Driver::BuildJobs(Compilation &C) const {
     for (auto &J : C.getJobs())
       J.InProcess = false;
   }
+
+  // The depscan job passes the -cc1 arguments in memory only if both it and
+  // its -cc1 job run in process. Otherwise create the response files on disk,
+  // as temporary files, and put their paths on the command lines.
+  if (!ScannedCC1ArgsByResponseFile.empty() &&
+      !(ShouldInProcessDepScan &&
+        llvm::all_of(C.getJobs(),
+                     [](const Command &J) { return J.InProcess; })))
+    createDepscanResponseFiles(C);
 
   markOffloadDeviceCC1JobsForParallelExecution(C);
 
@@ -6544,7 +6583,10 @@ const char *Driver::GetNamedOutputPath(Compilation &C, const JobAction &JA,
 
   llvm::PrettyStackTraceString CrashInfo("Computing output path");
 
-  auto CreateTempOutputPath = [&](StringRef Prefix) {
+  // The arguments of CreateTempFile for a temporary output file of the job
+  // action. The depscan response file keeps them to be created later, in
+  // BuildJobs.
+  auto GetTempFileParams = [&](StringRef Prefix) -> TempFileParams {
     const char *Suffix =
         types::getTypeTempSuffix(JA.getType(), IsCLMode() || IsDXCMode());
     // The non-offloading toolchain on Darwin requires deterministic input
@@ -6555,8 +6597,13 @@ const char *Driver::GetNamedOutputPath(Compilation &C, const JobAction &JA,
         (JA.getOffloadingDeviceKind() == Action::OFK_None ||
          JA.getOffloadingDeviceKind() == Action::OFK_Host) &&
         Triple.isOSDarwin();
-    return CreateTempFile(C, Prefix, Suffix, MultipleArchs, BoundArchStr,
-                          NeedUniqueDirectory);
+    return {Prefix.str(), Suffix, BoundArchStr, MultipleArchs,
+            NeedUniqueDirectory};
+  };
+  auto CreateTempOutputPath = [&](StringRef Prefix) {
+    auto P = GetTempFileParams(Prefix);
+    return CreateTempFile(C, P.Prefix, P.Suffix, P.MultipleArchs, P.BoundArch,
+                          P.NeedUniqueDirectory);
   };
 
   // Standard library output in -fmodules-driver?
@@ -6670,6 +6717,25 @@ const char *Driver::GetNamedOutputPath(Compilation &C, const JobAction &JA,
       (!AtTopLevel && isa<DepscanJobAction>(JA) &&
        JA.getType() == types::TY_ResponseFile && IsCLMode())) {
     StringRef Name = llvm::sys::path::filename(BaseInput);
+    // The depscan job passes the -cc1 arguments in memory if both jobs run in
+    // process. That is known only once all jobs are built, so BuildJobs
+    // creates the response file on disk if needed.
+    if (isa<DepscanJobAction>(JA)) {
+      // A placeholder path, built from the prefix and suffix of the file it
+      // stands for. No file is created here.
+      auto Params = GetTempFileParams(Name.split('.').first);
+      SmallString<128> Path;
+      llvm::sys::path::system_temp_directory(/*ErasedOnReboot=*/true, Path);
+      llvm::sys::path::append(Path,
+                              Twine(Params.Prefix) + "-in-memory-" +
+                                  Twine(ScannedCC1ArgsByResponseFile.size()) +
+                                  "." + Params.Suffix);
+      auto *FilenamePlaceholder = C.getArgs().MakeArgString(Path);
+      ScannedCC1ArgsByResponseFile.try_emplace(FilenamePlaceholder);
+      PendingDepscanResponseFiles.try_emplace(FilenamePlaceholder,
+                                              std::move(Params));
+      return FilenamePlaceholder;
+    }
     return CreateTempOutputPath(Name.split('.').first);
   }
 

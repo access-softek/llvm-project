@@ -705,8 +705,9 @@ static int scanAndUpdateCC1(const char *Exec, ArrayRef<const char *> OldArgs,
                                 SaveArg, CASOpts, Diag, RootID);
 }
 
-int cc1depscan_main(ArrayRef<const char *> Argv, const char *Argv0,
-                    void *MainAddr) {
+int cc1depscan_main(
+    ArrayRef<const char *> Argv, const char *Argv0, void *MainAddr,
+    llvm::StringMap<std::vector<std::string>> *ScannedCC1ArgsByResponseFile) {
   std::unique_ptr<DiagnosticOptions> DiagOpts;
   {
     auto FoundCC1Args =
@@ -774,6 +775,23 @@ int cc1depscan_main(ArrayRef<const char *> Argv, const char *Argv0,
                                  Diags, Args, CASOpts, RootID))
     return Ret;
 
+  if (DumpDepscanTree) {
+    std::error_code EC;
+    llvm::raw_fd_ostream RootOS(*DumpDepscanTree, EC);
+    if (EC)
+      Diags.Report(diag::err_fe_unable_to_open_output)
+          << *DumpDepscanTree << EC.message();
+    RootOS << RootID << "\n";
+  }
+
+  if (ScannedCC1ArgsByResponseFile) {
+    auto Entry = ScannedCC1ArgsByResponseFile->find(OutputPath);
+    if (Entry != ScannedCC1ArgsByResponseFile->end()) {
+      Entry->second.assign(NewArgs.begin(), NewArgs.end());
+      return 0;
+    }
+  }
+
   // FIXME: Use OutputBackend to OnDisk only now.
   auto OutputBackend =
       llvm::makeIntrusiveRefCnt<llvm::vfs::OnDiskOutputBackend>();
@@ -788,14 +806,6 @@ int cc1depscan_main(ArrayRef<const char *> Argv, const char *Argv0,
     return 1;
   }
 
-  if (DumpDepscanTree) {
-    std::error_code EC;
-    llvm::raw_fd_ostream RootOS(*DumpDepscanTree, EC);
-    if (EC)
-      Diags.Report(diag::err_fe_unable_to_open_output)
-          << *DumpDepscanTree << EC.message();
-    RootOS << RootID << "\n";
-  }
   writeResponseFile(*OutputFile, NewArgs);
 
   if (auto Err = OutputFile->keep()) {

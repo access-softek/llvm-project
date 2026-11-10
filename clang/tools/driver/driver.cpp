@@ -97,8 +97,9 @@ extern int cc1_main(ArrayRef<const char *> Argv, const char *Argv0,
 extern int cc1depscand_main(ArrayRef<const char *> Argv, const char *Argv0,
                             void *MainAddr);
 
-extern int cc1depscan_main(ArrayRef<const char *> Argv, const char *Argv0,
-                           void *MainAddr);
+extern int cc1depscan_main(
+    ArrayRef<const char *> Argv, const char *Argv0, void *MainAddr,
+    llvm::StringMap<std::vector<std::string>> *ScannedCC1ArgsByResponseFile);
 extern int cc1as_main(ArrayRef<const char *> Argv, const char *Argv0,
                       void *MainAddr);
 extern int cc1gen_reproducer_main(ArrayRef<const char *> Argv,
@@ -220,9 +221,32 @@ static void FixupDiagPrefixExeName(TextDiagnosticPrinter *DiagClient,
   DiagClient->setPrefix(std::string(ExeBasename));
 }
 
+static void
+substituteScannedCC1Args(SmallVectorImpl<const char *> &ArgV,
+                         const llvm::StringMap<std::vector<std::string>>
+                             &ScannedCC1ArgsByResponseFile) {
+  SmallVector<const char *, 256> NewArgV;
+  for (auto *Arg : ArgV) {
+    auto Entry = Arg && Arg[0] == '@'
+                     ? ScannedCC1ArgsByResponseFile.find(Arg + 1)
+                     : ScannedCC1ArgsByResponseFile.end();
+    if (Entry == ScannedCC1ArgsByResponseFile.end()) {
+      // Not a placeholder: keep the original argument.
+      NewArgV.push_back(Arg);
+      continue;
+    }
+    // Found a placeholder: put the scanned -cc1 arguments in its place.
+    for (const auto &CC1Arg : Entry->second)
+      NewArgV.push_back(CC1Arg.c_str());
+  }
+  ArgV.assign(NewArgV.begin(), NewArgV.end());
+}
+
 static int ExecuteCC1Tool(SmallVectorImpl<const char *> &ArgV,
                           const llvm::ToolContext &ToolContext,
-                          IntrusiveRefCntPtr<llvm::vfs::FileSystem> VFS) {
+                          IntrusiveRefCntPtr<llvm::vfs::FileSystem> VFS,
+                          llvm::StringMap<std::vector<std::string>>
+                              *ScannedCC1ArgsByResponseFile = nullptr) {
   // If we call the cc1 tool from the clangDriver library (through
   // Driver::CC1Main), we need to clean up the options usage count. The options
   // are currently global, and they might have been used previously by the
@@ -230,6 +254,8 @@ static int ExecuteCC1Tool(SmallVectorImpl<const char *> &ArgV,
   llvm::cl::ResetAllOptionOccurrences();
 
   llvm::BumpPtrAllocator A;
+  if (ScannedCC1ArgsByResponseFile && !ScannedCC1ArgsByResponseFile->empty())
+    substituteScannedCC1Args(ArgV, *ScannedCC1ArgsByResponseFile);
   llvm::cl::ExpansionContext ECtx(A, llvm::cl::TokenizeGNUCommandLine,
                                   VFS.get());
   if (llvm::Error Err = ECtx.expandResponseFiles(ArgV)) {
@@ -257,7 +283,7 @@ static int ExecuteCC1Tool(SmallVectorImpl<const char *> &ArgV,
                             GetExecutablePathVP);
   if (Tool == "-cc1depscan")
     return cc1depscan_main(ArrayRef(ArgV).slice(2), ArgV[0],
-                           GetExecutablePathVP);
+                           GetExecutablePathVP, ScannedCC1ArgsByResponseFile);
   if (Tool == "-cc1as")
     return cc1as_main(ArrayRef(ArgV).slice(2), ArgV[0], GetExecutablePathVP);
   if (Tool == "-cc1gen-reproducer")
@@ -418,10 +444,11 @@ int clang_main(int Argc, char **Argv, const llvm::ToolContext &ToolContext) {
   if (!SetBackdoorDriverOutputsFromEnvVars(TheDriver))
     return 1;
 
-  auto ExecuteCC1WithContext = [&ToolContext,
-                                &VFS](SmallVectorImpl<const char *> &ArgV) {
-    return ExecuteCC1Tool(ArgV, ToolContext, VFS);
-  };
+  auto ExecuteCC1WithContext =
+      [&ToolContext, &VFS, &TheDriver](SmallVectorImpl<const char *> &ArgV) {
+        return ExecuteCC1Tool(ArgV, ToolContext, VFS,
+                              &TheDriver.ScannedCC1ArgsByResponseFile);
+      };
   if (!UseNewCC1Process) {
     TheDriver.CC1Main = ExecuteCC1WithContext;
     // Ensure the CC1Command actually catches cc1 crashes
