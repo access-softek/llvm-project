@@ -17,6 +17,9 @@ using namespace llvm::vfs;
 
 namespace {
 
+/// The largest file openCASBackedFileForRead reads rather than maps.
+constexpr uint64_t MaxReadSize = 1024 * 1024;
+
 class CASProvidingFile final : public CASBackedFile {
   std::unique_ptr<File> UnderlyingFile;
   ObjectRef Ref;
@@ -93,8 +96,20 @@ public:
     if (!F)
       return errorCodeToError(F.getError());
 
-    auto Buffer = (*F)->getBuffer("<contents>", /*FileSize*/ -1,
-                                  /*RequiresNullTerminator*/ false);
+    // Read files up to MaxReadSize instead of mapping them: the buffer is
+    // hashed once and dropped, so a mapping only adds a page fault per page,
+    // which costs more than the copy. Larger files stay mapped: a read buffer
+    // would commit their whole size. shouldUseMmap() in MemoryBuffer.cpp skips
+    // mmap only for a volatile file that needs a null terminator. The
+    // terminator lies past the end of the buffer and is not hashed.
+    // Only a regular file's size can be trusted, as in getOpenFileImpl().
+    std::optional<uint64_t> Size;
+    if (auto Status = (*F)->status(); Status && Status->isRegularFile())
+      Size = Status->getSize();
+    bool Read = Size && *Size <= MaxReadSize;
+    auto Buffer = (*F)->getBuffer("<contents>", Size ? int64_t(*Size) : -1,
+                                  /*RequiresNullTerminator*/ Read,
+                                  /*IsVolatile*/ Read);
     if (!Buffer)
       return errorCodeToError(Buffer.getError());
 
