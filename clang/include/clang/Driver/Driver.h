@@ -288,6 +288,15 @@ public:
       llvm::function_ref<int(SmallVectorImpl<const char *> &ArgV)>;
   CC1ToolFunc CC1Main = nullptr;
 
+  /// The -cc1 arguments that depscan jobs produce, keyed by a file name
+  /// placeholder: the response file path that both jobs get on their command
+  /// lines, as -o <path> and @<path>. If both jobs run in one process, the
+  /// depscan job stores the arguments here, and no file is ever created at
+  /// that path. Otherwise createDepscanResponseFiles creates real response
+  /// files and puts their paths in place of the placeholders.
+  mutable llvm::StringMap<std::vector<std::string>>
+      ScannedCC1ArgsByResponseFile;
+
 private:
   /// Raw target triple.
   std::string TargetTriple;
@@ -355,6 +364,20 @@ private:
   /// created targeting that triple. The driver owns all the ToolChain objects
   /// stored in it, and will clean them up when torn down.
   mutable llvm::StringMap<std::unique_ptr<ToolChain>> ToolChains;
+
+  /// The arguments of CreateTempFile for a depscan response file.
+  struct TempFileParams {
+    std::string Prefix;
+    const char *Suffix;
+    std::string BoundArch;
+    bool MultipleArchs;
+    bool NeedUniqueDirectory;
+  };
+
+  /// The response files that are not created yet, keyed as
+  /// ScannedCC1ArgsByResponseFile. createDepscanResponseFiles creates them
+  /// when the jobs run out of process.
+  mutable llvm::StringMap<TempFileParams> PendingDepscanResponseFiles;
 
 private:
   /// TranslateInputArgs - Create a new derived argument list from the input
@@ -758,6 +781,11 @@ private:
   /// Set the driver mode (cl, gcc, etc) from the value of the `--driver-mode`
   /// option.
   void setDriverMode(StringRef DriverModeValue);
+
+  /// Create a temporary response file for each key of
+  /// ScannedCC1ArgsByResponseFile. Put its path on the command lines of the
+  /// jobs of the compilation \p C.
+  void createDepscanResponseFiles(Compilation &C) const;
 
 public: // for Swift.
   /// Retrieves a ToolChain for a particular \p Target triple.
