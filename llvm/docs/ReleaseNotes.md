@@ -514,7 +514,9 @@ Performance enhancements:
   time to be ASCII, as it searches faster and gives the user fewer results to
   sift through. The `-eutf8` is also available to search for UTF-8 strings,
   which is mostly useful on Windows where configuring the system to use UTF-8 is
-  more involved than setting an environment variable.
+  more involved than setting an environment variable. In addition, llvm-strings
+  now supports the `-U` (`--unicode`) option to control how non-ASCII strings
+  are handled.
 
 ### Changes to LLDB
 

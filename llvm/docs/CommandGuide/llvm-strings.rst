@@ -61,7 +61,9 @@ OPTIONS
   * ``S`` (current locale's character set)
   * ``utf8`` (UTF-8)
 
- The default is ``--encoding=S``.
+ The default is ``--encoding=S``, unless a :option:`--unicode` value other than
+ ``--unicode=default/locale`` is used, in which case the default is
+ ``--encoding=utf8``.
 
 .. option:: --help, -h
 
@@ -120,6 +122,21 @@ OPTIONS
       253 .bss
       258 test.cpp
       261 main
+
+.. option:: --unicode=<unicode>, -U
+
+ Specifies how non-ASCII characters are handled. Valid arguments are:
+
+  * ``d``/``default``
+  * ``utf8`` (UTF-8)
+  * ``i``/``invalid`` (only ASCII characters are considered printable)
+  * ``l``/``locale`` (current locale's character set)
+  * ``e``/``escape`` (code point printed in ``\u00a0`` notation)
+  * ``x``/``hex`` (UTF-8 byte representation printed in ``<0xc2a0>`` notation)
+  * ``h``/``highlight`` (as ``escape``, but highlighted)
+ 
+ The default, or ``--unicode=default``, is ``--unicode=locale`` if
+ :option:`--encoding=S` is used, otherwise ``--unicode=utf8``.
 
 .. option:: --version
 
