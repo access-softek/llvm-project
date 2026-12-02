@@ -67,6 +67,7 @@
 #include "llvm/Support/FileSystem.h"
 #include "llvm/Support/MemoryBuffer.h"
 #include "llvm/Support/Path.h"
+#include "llvm/Support/Process.h"
 #include "llvm/Support/Signals.h"
 #include "llvm/Support/SmallVectorMemoryBuffer.h"
 #include "llvm/Support/Threading.h"
@@ -416,6 +417,8 @@ IntrusiveRefCntPtr<DiagnosticsEngine> CompilerInstance::createDiagnostics(
 
   // Configure our handling of diagnostics.
   ProcessWarningOptions(*Diags, Opts, VFS);
+
+  CacheStatsDiagnosticConsumer::Setup(*Diags);
 
   return Diags;
 }
@@ -2914,4 +2917,122 @@ bool CompileCacheASTReaderHelper::readIncludeTreeID(StringRef ID,
   // created with a different CAS.
   return checkCASID(Complain, ID, diag::err_cas_cannot_parse_include_tree_id,
                     diag::err_cas_missing_include_tree_id);
+}
+
+bool CacheStatsDiagnosticConsumer::Setup(DiagnosticsEngine &Diags) {
+  auto CASPath = llvm::sys::Process::GetEnv("LLVM_CACHE_CAS_PATH");
+  if (!CASPath)
+    return true;
+  llvm::cas::Stats Stats;
+  if (auto Err = Stats.open(*CASPath)) {
+    Diags.Report(diag::err_cas_stats_cannot_be_initialized)
+        << llvm::toString(std::move(Err));
+    return false;
+  }
+
+  Diags.setClient(new CacheStatsDiagnosticConsumer(Diags, Stats));
+  return true;
+}
+
+#define CACHE_STATS_DIAG_ENTRY(r)                                              \
+  r##_enabled =                                                                \
+      Diags.getDiagnosticLevel(diag::remark_compile_job_cache_##r,             \
+                               SourceLocation()) >= DiagnosticsEngine::Remark; \
+  Diags.setSeverity(diag::remark_compile_job_cache_##r,                        \
+                    clang::diag::Severity::Remark, SourceLocation());
+
+CacheStatsDiagnosticConsumer::CacheStatsDiagnosticConsumer(
+    DiagnosticsEngine &Diags, llvm::cas::Stats &Stats_)
+    : NextClient(Diags.getClient()), NextClientOwner(Diags.takeClient()),
+      Stats(std::move(Stats_)) {
+  CACHE_STATS_DIAG_ENTRY(hit);
+  CACHE_STATS_DIAG_ENTRY(miss);
+  CACHE_STATS_DIAG_ENTRY(miss_result_not_found);
+  CACHE_STATS_DIAG_ENTRY(backend_output_not_found);
+  CACHE_STATS_DIAG_ENTRY(skipped);
+  CACHE_STATS_DIAG_ENTRY(timing_backend_key_query);
+  CACHE_STATS_DIAG_ENTRY(timing_backend_key_update);
+  CACHE_STATS_DIAG_ENTRY(timing_backend_load);
+  CACHE_STATS_DIAG_ENTRY(timing_backend_store);
+  CACHE_STATS_DIAG_ENTRY(timing_depscan);
+};
+
+void CacheStatsDiagnosticConsumer::HandleDiagnostic(
+    DiagnosticsEngine::Level Level, const Diagnostic &Info) {
+
+  // Default implementation (Warnings/errors count).
+  // DiagnosticConsumer::HandleDiagnostic(Level, Info);
+
+  if (Level == DiagnosticsEngine::Remark) {
+    double T = 0.0;
+    if (Info.getNumArgs() > 0 &&
+        Info.getArgKind(0) == DiagnosticsEngine::ak_std_string) {
+      llvm::StringRef S = StringRef(Info.getArgStdStr(0)).rtrim(" s\r\n\t");
+      llvm::to_float(S, T);
+    }
+
+    switch (Info.getID()) {
+    case diag::remark_compile_job_cache_hit:
+      Stats.inc(llvm::cas::Stats::Key::hit);
+      if (!hit_enabled)
+        return;
+      break;
+    case diag::remark_compile_job_cache_miss:
+      Stats.inc(llvm::cas::Stats::Key::miss);
+      if (!miss_enabled)
+        return;
+      break;
+    case diag::remark_compile_job_cache_miss_result_not_found:
+      Stats.inc(llvm::cas::Stats::Key::miss_result_not_found);
+      if (!miss_result_not_found_enabled)
+        return;
+      break;
+    case diag::remark_compile_job_cache_backend_output_not_found:
+      Stats.inc(llvm::cas::Stats::Key::backend_output_not_found);
+      if (!backend_output_not_found_enabled)
+        return;
+      break;
+    case diag::remark_compile_job_cache_skipped:
+      Stats.inc(llvm::cas::Stats::Key::skipped);
+      if (!skipped_enabled)
+        return;
+      break;
+
+    case diag::remark_compile_job_cache_timing_depscan:
+      Stats.inc(llvm::cas::Stats::Key::depscan_count);
+      Stats.inc_f(llvm::cas::Stats::Key::depscan_time, T);
+      if (!timing_depscan_enabled)
+        return;
+      break;
+    case diag::remark_compile_job_cache_timing_backend_key_query:
+      Stats.inc(llvm::cas::Stats::Key::backend_key_query_count);
+      Stats.inc_f(llvm::cas::Stats::Key::backend_key_query_time, T);
+      if (!timing_backend_key_query_enabled)
+        return;
+      break;
+    case diag::remark_compile_job_cache_timing_backend_key_update:
+      Stats.inc(llvm::cas::Stats::Key::backend_key_update_count);
+      Stats.inc_f(llvm::cas::Stats::Key::backend_key_update_time, T);
+      if (!timing_backend_key_update_enabled)
+        return;
+      break;
+    case diag::remark_compile_job_cache_timing_backend_load:
+      Stats.inc(llvm::cas::Stats::Key::backend_load_count);
+      Stats.inc_f(llvm::cas::Stats::Key::backend_load_time, T);
+      if (!timing_backend_load_enabled)
+        return;
+      break;
+    case diag::remark_compile_job_cache_timing_backend_store:
+      Stats.inc(llvm::cas::Stats::Key::backend_store_count);
+      Stats.inc_f(llvm::cas::Stats::Key::backend_store_time, T);
+      if (!timing_backend_store_enabled)
+        return;
+      break;
+
+    default:
+      break;
+    }
+  }
+
+  NextClient->HandleDiagnostic(Level, Info);
 }

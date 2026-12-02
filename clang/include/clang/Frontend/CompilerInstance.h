@@ -27,6 +27,7 @@
 #include "llvm/ADT/StringRef.h"
 #include "llvm/CAS/CASID.h"
 #include "llvm/CAS/CASOutputBackend.h"
+#include "llvm/CAS/Stats.h"
 #include "llvm/Support/BuryPointer.h"
 #include "llvm/Support/FileSystem.h"
 #include "llvm/Support/PrefixMapper.h"
@@ -1085,6 +1086,47 @@ public:
 
   void setCASDatabases(std::shared_ptr<llvm::cas::ObjectStore> CAS,
                        std::shared_ptr<llvm::cas::ActionCache> Cache);
+};
+
+// Note: Don’t confuse it with CachingDiagnosticsProcessor::DiagnosticsConsumer
+// and CachingDiagnosticsProcessor::insertDiagConsumer() which is used as
+// CompileJobCache::CachingOutputs.DiagProcessor.
+
+class CacheStatsDiagnosticConsumer : public DiagnosticConsumer {
+public:
+  static bool Setup(DiagnosticsEngine &Diags);
+  CacheStatsDiagnosticConsumer() = default;
+  CacheStatsDiagnosticConsumer(DiagnosticsEngine &Diags_,
+                               llvm::cas::Stats &Stats_);
+
+  void BeginSourceFile(const LangOptions &LO, const Preprocessor *PP) override {
+    NextClient->BeginSourceFile(LO, PP);
+  }
+
+  void EndSourceFile() override { NextClient->EndSourceFile(); }
+
+  bool IncludeInDiagnosticCounts() const override {
+    return NextClient->IncludeInDiagnosticCounts();
+  }
+
+  void HandleDiagnostic(DiagnosticsEngine::Level DiagLevel,
+                        const Diagnostic &Info) override;
+
+private:
+  DiagnosticConsumer *NextClient;
+  std::unique_ptr<DiagnosticConsumer> NextClientOwner;
+  llvm::cas::Stats Stats;
+
+  bool hit_enabled;
+  bool miss_enabled;
+  bool miss_result_not_found_enabled;
+  bool backend_output_not_found_enabled;
+  bool skipped_enabled;
+  bool timing_backend_key_query_enabled;
+  bool timing_backend_key_update_enabled;
+  bool timing_backend_load_enabled;
+  bool timing_backend_store_enabled;
+  bool timing_depscan_enabled;
 };
 
 } // end namespace clang

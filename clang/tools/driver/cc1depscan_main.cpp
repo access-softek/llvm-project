@@ -754,6 +754,9 @@ int cc1depscan_main(ArrayRef<const char *> Argv, const char *Argv0,
     return 1;
   }
 
+  if (!CacheStatsDiagnosticConsumer::Setup(Diags))
+    return 1;
+
   auto *CC1Args = Args.getLastArg(clang::options::OPT_cc1_args);
   if (!CC1Args) {
     llvm::errs() << "missing -cc1-args option\n";
