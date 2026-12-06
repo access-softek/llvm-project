@@ -27,6 +27,7 @@
 #include "llvm/Support/Process.h"
 #include "llvm/Support/ScopedDurationTimer.h"
 #include "llvm/Support/TimeProfiler.h"
+#include "llvm/Support/TimeTraceCounters.h"
 #include "llvm/Support/VirtualOutputBackends.h"
 
 using namespace clang;
@@ -444,7 +445,8 @@ CompileJobCache::tryReplayCachedResult(CompilerInstance &Clang) {
   if (!CacheCompileJob)
     return std::nullopt;
 
-  llvm::TimeTraceScope TimeScope("CompileJobCache::tryReplayCachedResult");
+  llvm::TimeTraceCountersScope TimeScope(
+      "CompileJobCache::tryReplayCachedResult");
   DiagnosticsEngine &Diags = Clang.getDiagnostics();
 
   assert(ResultCacheKey.has_value() && "ResultCacheKey not initialized?");

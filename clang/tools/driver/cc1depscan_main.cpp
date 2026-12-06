@@ -48,6 +48,7 @@
 #include "llvm/Support/Signals.h"
 #include "llvm/Support/ThreadPool.h"
 #include "llvm/Support/TimeProfiler.h"
+#include "llvm/Support/TimeTraceCounters.h"
 #include "llvm/Support/VirtualOutputBackends.h"
 #include "llvm/Support/raw_ostream.h"
 #include "llvm/Support/raw_socket_stream.h"
@@ -761,7 +762,7 @@ int cc1depscan_main(ArrayRef<const char *> Argv, const char *Argv0,
                            Diags),
         Argv0, Args.hasArg(options::OPT_ftime_trace_verbose));
 
-  llvm::TimeTraceScope TimeScope("cc1depscan_main");
+  llvm::TimeTraceCountersScope TimeScope("cc1depscan_main");
 
   auto *CC1Args = Args.getLastArg(clang::options::OPT_cc1_args);
   if (!CC1Args) {
@@ -1061,7 +1062,7 @@ int ScanServer::listen() {
         stream = std::move(*fd);
       }
 
-      llvm::TimeTraceScope RequestScope("Depscan Request");
+      llvm::TimeTraceCountersScope RequestScope("Depscan Request");
       cc1depscand::CC1DepScanDProtocol Comms(*stream);
 
       // Explicitly close the socket and clear any errors before the stream is

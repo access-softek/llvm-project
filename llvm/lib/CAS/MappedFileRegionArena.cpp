@@ -84,6 +84,7 @@ struct FileWithLock {
 private:
   FileWithLock(std::string PathStr, Error &E) : Path(std::move(PathStr)) {
     ErrorAsOutParameter EOP(&E);
+    TimeTraceScope TimeScope("sys::fs::openFileForReadWrite", Path);
     if (std::error_code EC = sys::fs::openFileForReadWrite(
             Path, FD, sys::fs::CD_OpenAlways, sys::fs::OF_None))
       E = createFileError(Path, EC);
@@ -218,7 +219,10 @@ Expected<MappedFileRegionArena> MappedFileRegionArena::create(
     // File is initialized. Read out the header to check for capacity and
     // offset.
     SmallVector<char, sizeof(Header)> HeaderContent(sizeof(Header));
-    auto Size = sys::fs::readNativeFileSlice(File, HeaderContent, HeaderOffset);
+    auto Size = [&] {
+      TimeTraceScope Scope("sys::fs::readNativeFileSlice");
+      return sys::fs::readNativeFileSlice(File, HeaderContent, HeaderOffset);
+    }();
     if (!Size)
       return Size.takeError();
 
@@ -329,7 +333,10 @@ void MappedFileRegionArena::destroyImpl() {
       // unmap the file before resizing since that is the requirement for
       // some platforms.
       Region.unmap();
-      (void)sys::fs::resize_file(*FD, Size);
+      {
+        TimeTraceScope ResizeScope("sys::fs::resize_file");
+        (void)sys::fs::resize_file(*FD, Size);
+      }
       (void)unlockFileThreadSafe(*SharedLockFD);
       if (Logger)
         Logger->logMappedFileRegionArenaResizeFile(Path, Capacity, Size);
@@ -346,6 +353,7 @@ void MappedFileRegionArena::destroyImpl() {
 
   auto Close = [](std::optional<int> &FD) {
     if (FD) {
+      TimeTraceScope CloseScope("sys::fs::closeFile");
       sys::fs::file_t File = sys::fs::convertFDToNativeFile(*FD);
       sys::fs::closeFile(File);
       FD = std::nullopt;
@@ -436,6 +444,7 @@ Expected<int64_t> MappedFileRegionArena::allocateOffset(uint64_t AllocSize) {
 }
 
 ErrorOr<FileSizeInfo> FileSizeInfo::get(sys::fs::file_t File) {
+  TimeTraceScope TimeScope("FileSizeInfo::get");
 #if LLVM_ON_UNIX && defined(MAPPED_FILE_BSIZE)
   struct stat Status;
   int StatRet = sys::RetryAfterSignal(-1, ::fstat, File, &Status);

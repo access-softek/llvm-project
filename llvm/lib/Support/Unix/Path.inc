@@ -790,8 +790,14 @@ std::error_code status(const Twine &Path, file_status &Result, bool Follow) {
   SmallString<128> PathStorage;
   StringRef P = Path.toNullTerminatedStringRef(PathStorage);
 
+  TimeTraceScope TimeScope("sys::fs::status");
   struct stat Status;
   int StatRet = (Follow ? ::stat : ::lstat)(P.begin(), &Status);
+  if (StatRet != 0 && errno == ENOENT) {
+    timeTraceAddInstantEvent("sys::fs::status::not_found",
+                             [] { return std::string(); });
+    errno = ENOENT;
+  }
   return fillStatus(StatRet, Status, Result);
 }
 

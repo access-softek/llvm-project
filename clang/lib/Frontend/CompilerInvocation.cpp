@@ -82,6 +82,7 @@
 #include "llvm/Support/Process.h"
 #include "llvm/Support/Regex.h"
 #include "llvm/Support/TimeProfiler.h"
+#include "llvm/Support/TimeTraceCounters.h"
 #include "llvm/Support/VersionTuple.h"
 #include "llvm/Support/VirtualFileSystem.h"
 #include "llvm/Support/raw_ostream.h"
@@ -1568,16 +1569,25 @@ createBaseFS(const FileSystemOptions &FSOpts, const FrontendOptions &FEOpts,
   auto makeIncludeTreeFS = [&](std::shared_ptr<llvm::cas::ObjectStore> CAS,
                                llvm::cas::CASID &ID)
       -> Expected<IntrusiveRefCntPtr<llvm::vfs::FileSystem>> {
-    llvm::TimeTraceScope TimeScope("createBaseFS::makeIncludeTreeFS",
-                                   FEOpts.CASIncludeTreeID);
-    std::optional<llvm::cas::ObjectRef> Ref = CAS->getReference(ID);
+    llvm::TimeTraceCountersScope TimeScope("createBaseFS::makeIncludeTreeFS",
+                                           FEOpts.CASIncludeTreeID);
+    std::optional<llvm::cas::ObjectRef> Ref = [&] {
+      llvm::TimeTraceScope Scope("ObjectStore::getReference");
+      return CAS->getReference(ID);
+    }();
     if (!Ref)
       return llvm::createStringError(llvm::inconvertibleErrorCode(),
                                      "include-tree CASID does not exist");
-    auto Root = cas::IncludeTreeRoot::get(*CAS, *Ref);
+    auto Root = [&] {
+      llvm::TimeTraceScope Scope("IncludeTreeRoot::get");
+      return cas::IncludeTreeRoot::get(*CAS, *Ref);
+    }();
     if (!Root)
       return Root.takeError();
-    auto FileList = Root->getFileList();
+    auto FileList = [&] {
+      llvm::TimeTraceScope Scope("IncludeTreeRoot::getFileList");
+      return Root->getFileList();
+    }();
     if (!FileList)
       return FileList.takeError();
 

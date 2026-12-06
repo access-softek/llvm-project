@@ -1031,7 +1031,10 @@ static std::error_code getStatus(HANDLE FileHandle, file_status &Result) {
   if (FileHandle == INVALID_HANDLE_VALUE)
     goto handle_status_error;
 
-  switch (::GetFileType(FileHandle)) {
+  switch ([&] {
+    TimeTraceScope TimeScope("getStatus::GetFileType");
+    return ::GetFileType(FileHandle);
+  }()) {
   default:
     llvm_unreachable("Don't know anything about this file type");
   case FILE_TYPE_UNKNOWN: {
@@ -1052,7 +1055,10 @@ static std::error_code getStatus(HANDLE FileHandle, file_status &Result) {
   }
 
   BY_HANDLE_FILE_INFORMATION Info;
-  if (!::GetFileInformationByHandle(FileHandle, &Info))
+  if (![&] {
+        TimeTraceScope TimeScope("getStatus::GetFileInformationByHandle");
+        return ::GetFileInformationByHandle(FileHandle, &Info);
+      }())
     goto handle_status_error;
 
   // On a volume with stable file ids, hash the 128-bit file id. Elsewhere file
@@ -1068,16 +1074,21 @@ static std::error_code getStatus(HANDLE FileHandle, file_status &Result) {
   // https://github.com/rust-lang/rust/pull/86447.)
   uint64_t PathHash;
   FileIdInfoData IdInfo;
-  if (::GetFileInformationByHandleEx(FileHandle,
-                                     FILE_INFO_BY_HANDLE_CLASS(FileIdInfoClass),
-                                     &IdInfo, sizeof(IdInfo)) &&
+  if ([&] {
+        TimeTraceScope TimeScope("getStatus::GetFileInformationByHandleEx");
+        return ::GetFileInformationByHandleEx(
+            FileHandle, FILE_INFO_BY_HANDLE_CLASS(FileIdInfoClass), &IdInfo,
+            sizeof(IdInfo));
+      }() &&
       !fileIdIsZero(IdInfo.FileId) &&
       volumeHasStableFileIds(IdInfo.VolumeSerialNumber, FileHandle)) {
     PathHash = fileIdHash(IdInfo.FileId);
   } else {
     SmallVector<wchar_t, MAX_PATH> ntPath;
-    if (std::error_code EC =
-            realPathFromHandle(FileHandle, ntPath, VOLUME_NAME_NT)) {
+    if (std::error_code EC = [&] {
+          TimeTraceScope TimeScope("getStatus::realPathFromHandle");
+          return realPathFromHandle(FileHandle, ntPath, VOLUME_NAME_NT);
+        }()) {
       // If realPathFromHandle failed, fall back on the fields
       // nFileIndex{High,Low} instead. They're not necessarily stable on all
       // file systems as they're only documented as being unique/stable as long
@@ -1102,6 +1113,9 @@ static std::error_code getStatus(HANDLE FileHandle, file_status &Result) {
 handle_status_error:
   std::error_code Err = mapLastWindowsError();
   if (Err == std::errc::no_such_file_or_directory)
+    timeTraceAddInstantEvent("sys::fs::status::not_found",
+                             [] { return std::string(); });
+  if (Err == std::errc::no_such_file_or_directory)
     Result = file_status(file_type::file_not_found);
   else if (Err == std::errc::permission_denied)
     Result = file_status(file_type::type_unknown);
@@ -1112,6 +1126,7 @@ handle_status_error:
 
 std::error_code status(const Twine &path, file_status &result, bool Follow) {
   sandbox::violationIfEnabled();
+  TimeTraceScope TimeScope("sys::fs::status");
 
   SmallString<128> path_storage;
   SmallVector<wchar_t, 128> path_utf16;
@@ -1127,9 +1142,12 @@ std::error_code status(const Twine &path, file_status &result, bool Follow) {
 
   if (pfnGetFileInformationByName) {
     FileStatBasicInformation Info;
-    if (pfnGetFileInformationByName(path_utf16.begin(),
-                                    FileStatBasicByNameInfoClass, &Info,
-                                    sizeof(Info))) {
+    if ([&] {
+          TimeTraceScope TimeScope("sys::fs::status::GetFileInformationByName");
+          return pfnGetFileInformationByName(path_utf16.begin(),
+                                             FileStatBasicByNameInfoClass,
+                                             &Info, sizeof(Info));
+        }()) {
       if (!(Follow &&
             (Info.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0) &&
           isDiskDevice(Info.DeviceType, Info.DeviceCharacteristics) &&
@@ -1155,7 +1173,10 @@ std::error_code status(const Twine &path, file_status &result, bool Follow) {
 
   DWORD Flags = FILE_FLAG_BACKUP_SEMANTICS;
   if (!Follow) {
-    DWORD attr = ::GetFileAttributesW(path_utf16.begin());
+    DWORD attr = [&] {
+      TimeTraceScope TimeScope("sys::fs::status::GetFileAttributesW");
+      return ::GetFileAttributesW(path_utf16.begin());
+    }();
     if (attr == INVALID_FILE_ATTRIBUTES)
       return getStatus(INVALID_HANDLE_VALUE, result);
 
@@ -1164,10 +1185,12 @@ std::error_code status(const Twine &path, file_status &result, bool Follow) {
       Flags |= FILE_FLAG_OPEN_REPARSE_POINT;
   }
 
-  ScopedFileHandle h(
-      ::CreateFileW(path_utf16.begin(), 0, // Attributes only.
-                    FILE_SHARE_DELETE | FILE_SHARE_READ | FILE_SHARE_WRITE,
-                    NULL, OPEN_EXISTING, Flags, 0));
+  ScopedFileHandle h([&] {
+    TimeTraceScope TimeScope("sys::fs::status::CreateFileW");
+    return ::CreateFileW(path_utf16.begin(), 0, // Attributes only.
+                         FILE_SHARE_DELETE | FILE_SHARE_READ | FILE_SHARE_WRITE,
+                         NULL, OPEN_EXISTING, Flags, 0);
+  }());
   if (!h)
     return getStatus(INVALID_HANDLE_VALUE, result);
 

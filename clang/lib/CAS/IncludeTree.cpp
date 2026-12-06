@@ -13,6 +13,7 @@
 #include "llvm/CAS/ObjectStore.h"
 #include "llvm/Support/EndianStream.h"
 #include "llvm/Support/Error.h"
+#include "llvm/Support/TimeProfiler.h"
 #include <utility>
 
 using namespace clang;
@@ -271,7 +272,10 @@ llvm::Error IncludeTree::FileList::forEachFileImpl(
   return forEachReference([&](ObjectRef Ref) -> llvm::Error {
     size_t Index = Next++;
     if (Index < FileCount) {
-      auto Include = File::get(getCAS(), Ref);
+      auto Include = [&] {
+        llvm::TimeTraceScope Scope("IncludeTree::File::get");
+        return File::get(getCAS(), Ref);
+      }();
       if (!Include)
         return Include.takeError();
       auto Inserted = Seen.try_emplace(Ref, Include->getContentsRef());
@@ -290,7 +294,10 @@ llvm::Error IncludeTree::FileList::forEachFileImpl(
     if (!Inserted.second)
       return llvm::Error::success();
 
-    auto Proxy = getCAS().getProxy(Ref);
+    auto Proxy = [&] {
+      llvm::TimeTraceScope Scope("ObjectStore::getProxy");
+      return getCAS().getProxy(Ref);
+    }();
     if (!Proxy)
       return Proxy.takeError();
     FileList FL(std::move(*Proxy));
@@ -1208,6 +1215,7 @@ cas::createIncludeTreeFileSystem(
 
 Expected<IntrusiveRefCntPtr<llvm::vfs::FileSystem>>
 cas::createIncludeTreeFileSystem(IncludeTree::FileList &List) {
+  llvm::TimeTraceScope TimeScope("createIncludeTreeFileSystem");
   auto &CAS = List.getCAS();
   IntrusiveRefCntPtr<IncludeTreeFileSystem> IncludeTreeFS =
       new IncludeTreeFileSystem(CAS);
@@ -1215,7 +1223,10 @@ cas::createIncludeTreeFileSystem(IncludeTree::FileList &List) {
   auto E = List.forEachFile(
       [&](IncludeTree::File File,
           IncludeTree::FileList::FileSizeTy Size) -> llvm::Error {
-        auto FilenameBlob = File.getFilename();
+        auto FilenameBlob = [&] {
+          llvm::TimeTraceScope Scope("IncludeTree::File::getFilename");
+          return File.getFilename();
+        }();
         if (!FilenameBlob)
           return FilenameBlob.takeError();
         auto Filename =
@@ -1230,5 +1241,8 @@ cas::createIncludeTreeFileSystem(IncludeTree::FileList &List) {
   if (E)
     return std::move(E);
 
+  llvm::timeTraceAddInstantEvent("createIncludeTreeFileSystem::files", [&] {
+    return "files=" + std::to_string(IncludeTreeFS->Files.size());
+  });
   return IncludeTreeFS;
 }

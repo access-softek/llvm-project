@@ -12,6 +12,7 @@
 #include "llvm/Support/FileSystem.h"
 #include "llvm/Support/Path.h"
 #include "llvm/Support/Process.h"
+#include "llvm/Support/TimeProfiler.h"
 #include <chrono>
 #include <mutex>
 #include <thread>
@@ -79,6 +80,7 @@ void cas::ondisk::setMaxMappingSize(uint64_t Size) {
 
 std::error_code cas::ondisk::lockFileThreadSafe(int FD,
                                                 sys::fs::LockKind Kind) {
+  TimeTraceScope TimeScope("lockFileThreadSafe");
 #if HAVE_FLOCK
 #ifdef __APPLE__
   // flock LOCK_SH after an exclusive lock is released may only wake a single
@@ -112,6 +114,7 @@ std::error_code cas::ondisk::lockFileThreadSafe(int FD,
 }
 
 std::error_code cas::ondisk::unlockFileThreadSafe(int FD) {
+  TimeTraceScope TimeScope("unlockFileThreadSafe");
 #if HAVE_FLOCK
   if (sys::RetryAfterSignal(-1, flock, FD, LOCK_UN) == 0)
     return std::error_code();
@@ -127,6 +130,7 @@ std::error_code cas::ondisk::unlockFileThreadSafe(int FD) {
 std::error_code
 cas::ondisk::tryLockFileThreadSafe(int FD, std::chrono::milliseconds Timeout,
                                    sys::fs::LockKind Kind) {
+  TimeTraceScope TimeScope("tryLockFileThreadSafe");
 #if HAVE_FLOCK
   auto Start = std::chrono::steady_clock::now();
   auto End = Start + Timeout;

@@ -94,6 +94,7 @@
 #include "llvm/Support/IOSandbox.h"
 #include "llvm/Support/Path.h"
 #include "llvm/Support/TimeProfiler.h"
+#include "llvm/Support/TimeTraceCounters.h"
 #include "llvm/Support/raw_ostream.h"
 #include <limits>
 #include <optional>
@@ -646,7 +647,7 @@ Error UnifiedOnDiskCache::close(bool CheckSizeLimit) {
 
   if (LockFD == -1)
     return Error::success(); // already closed.
-  TimeTraceScope TimeScope("UnifiedOnDiskCache::close", RootPath);
+  TimeTraceCountersScope TimeScope("UnifiedOnDiskCache::close", RootPath);
   llvm::scope_exit CloseLock([&]() {
     assert(LockFD >= 0);
     sys::fs::file_t LockFile = sys::fs::convertFDToNativeFile(LockFD);

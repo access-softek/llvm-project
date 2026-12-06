@@ -274,6 +274,7 @@ add_llvm_component_library(LLVMSupport
   TextEncoding.cpp
   ThreadPool.cpp
   TimeProfiler.cpp
+  TimeTraceCounters.cpp
   Timer.cpp
   ToolOutputFile.cpp
   TrieRawHashMap.cpp

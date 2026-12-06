@@ -48,6 +48,7 @@
 #include "llvm/Support/Signals.h"
 #include "llvm/Support/TargetSelect.h"
 #include "llvm/Support/TimeProfiler.h"
+#include "llvm/Support/TimeTraceCounters.h"
 #include "llvm/Support/Timer.h"
 #include "llvm/Support/VirtualFileSystem.h"
 #include "llvm/Support/VirtualOutputBackends.h"
@@ -302,7 +303,8 @@ int cc1_main(ArrayRef<const char *> Argv, const char *Argv0, void *MainAddr) {
     return llvm::vfs::getRealFileSystem();
   }();
   {
-    llvm::TimeTraceScope TimeScope("CompilerInstance::createVirtualFileSystem");
+    llvm::TimeTraceCountersScope TimeScope(
+        "CompilerInstance::createVirtualFileSystem");
     Clang->createVirtualFileSystem(std::move(VFS), DiagsBuffer);
   }
 
