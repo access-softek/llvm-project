@@ -449,7 +449,10 @@ static unsigned GetRandomNumberSeed() {
   FILETIME Time;
   GetSystemTimeAsFileTime(&Time);
   DWORD Pid = GetCurrentProcessId();
-  return hash_combine(Time.dwHighDateTime, Time.dwLowDateTime, Pid);
+  LARGE_INTEGER Qpc;
+  QueryPerformanceCounter(&Qpc);
+  return hash_combine(Time.dwHighDateTime, Time.dwLowDateTime, Pid,
+                      Qpc.LowPart);
 }
 
 static unsigned GetPseudoRandomNumber() {
@@ -461,16 +464,18 @@ static unsigned GetPseudoRandomNumber() {
   return ::rand();
 }
 
-unsigned Process::GetRandomNumber() {
-  // Try to use CryptGenRandom.
-  HCRYPTPROV HCPC;
-  if (::CryptAcquireContextW(&HCPC, NULL, NULL, PROV_RSA_FULL,
-                             CRYPT_VERIFYCONTEXT)) {
-    ScopedCryptContext CryptoProvider(HCPC);
-    unsigned Ret;
-    if (::CryptGenRandom(CryptoProvider, sizeof(Ret),
-                         reinterpret_cast<BYTE *>(&Ret)))
-      return Ret;
+unsigned Process::GetRandomNumber(bool Fast) {
+  if (!Fast) {
+    // Try to use CryptGenRandom.
+    HCRYPTPROV HCPC;
+    if (::CryptAcquireContextW(&HCPC, NULL, NULL, PROV_RSA_FULL,
+                               CRYPT_VERIFYCONTEXT)) {
+      ScopedCryptContext CryptoProvider(HCPC);
+      unsigned Ret;
+      if (::CryptGenRandom(CryptoProvider, sizeof(Ret),
+                           reinterpret_cast<BYTE *>(&Ret)))
+        return Ret;
+    }
   }
 
   // If that fails, fall back to pseudo-random numbers.
