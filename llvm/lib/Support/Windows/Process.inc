@@ -449,9 +449,10 @@ static unsigned GetRandomNumberSeed() {
   FILETIME Time;
   GetSystemTimeAsFileTime(&Time);
   DWORD Pid = GetCurrentProcessId();
+  DWORD Tid = GetCurrentThreadId();
   LARGE_INTEGER Qpc;
   QueryPerformanceCounter(&Qpc);
-  return hash_combine(Time.dwHighDateTime, Time.dwLowDateTime, Pid,
+  return hash_combine(Time.dwHighDateTime, Time.dwLowDateTime, Pid, Tid,
                       Qpc.LowPart);
 }
 
@@ -459,7 +460,9 @@ static unsigned GetPseudoRandomNumber() {
   // Arrange to call srand once when this function is first used, and
   // otherwise (if GetRandomNumber always succeeds in using
   // CryptGenRandom) don't bother at all.
-  static int x = (static_cast<void>(::srand(GetRandomNumberSeed())), 0);
+  // Note the srand function sets the starting point for generating
+  // a series of pseudorandom integers in the current thread.
+  thread_local int x = (static_cast<void>(::srand(GetRandomNumberSeed())), 0);
   (void)x;
   return ::rand();
 }
