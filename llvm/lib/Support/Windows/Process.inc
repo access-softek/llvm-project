@@ -462,8 +462,11 @@ static unsigned GetPseudoRandomNumber() {
   // CryptGenRandom) don't bother at all.
   // Note the srand function sets the starting point for generating
   // a series of pseudorandom integers in the current thread.
-  thread_local int x = (static_cast<void>(::srand(GetRandomNumberSeed())), 0);
-  (void)x;
+  thread_local const bool Seeded = []() {
+    ::srand(GetRandomNumberSeed());
+    return true;
+  }();
+  (void)Seeded;
   return ::rand();
 }
 
