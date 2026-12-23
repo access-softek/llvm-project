@@ -17,6 +17,7 @@
 #include "llvm/CAS/Utils.h"
 #include "llvm/Support/SaveAndRestore.h"
 #include "llvm/Support/StringSaver.h"
+#include "llvm/Support/TimeProfiler.h"
 #include "llvm/Support/raw_ostream.h"
 #include <optional>
 
@@ -212,6 +213,11 @@ canonicalizeForCaching(const llvm::cas::ObjectStore &CAS,
       FrontendOpts.DisableCachedCompileJobReplay;
   FrontendOpts.DisableCachedCompileJobReplay = false;
   FrontendOpts.IncludeTimestamps = false;
+  // Time trace options do not affect the compiler output. Keep them out of the
+  // cache key.
+  FrontendOpts.TimeTracePath.clear();
+  FrontendOpts.TimeTraceGranularity = FrontendOptions().TimeTraceGranularity;
+  FrontendOpts.TimeTraceVerbose = false;
   std::swap(Opts.PathPrefixMappings, FrontendOpts.PathPrefixMappings);
 
   // Hide the CAS configuration, canonicalizing it to keep the path to the
@@ -248,6 +254,7 @@ clang::canonicalizeAndCreateCacheKeys(ObjectStore &CAS, ActionCache &Cache,
                                       DiagnosticsEngine &Diags,
                                       CompilerInvocation &CI,
                                       CompileJobCachingOptions &Opts) {
+  llvm::TimeTraceScope TimeScope("canonicalizeAndCreateCacheKeys");
   Opts = canonicalizeForCaching(CAS, CI.getFrontendOpts(), CI.getCASOpts());
   auto CacheKey = CI.withCowRef<std::optional<CASID>>(
       [&](const CowCompilerInvocation &CowCI) {

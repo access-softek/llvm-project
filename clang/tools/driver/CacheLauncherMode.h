@@ -13,7 +13,10 @@
 
 namespace llvm {
 class StringSaver;
+namespace opt {
+class ArgList;
 }
+} // namespace llvm
 
 namespace clang {
 
@@ -28,6 +31,10 @@ namespace clang {
 std::optional<int>
 handleClangCacheInvocation(SmallVectorImpl<const char *> &Args,
                            llvm::StringSaver &Saver);
+
+/// Start time tracing if \p Args request it.
+void startTimeTraceIfRequested(const llvm::opt::ArgList &Args,
+                               StringRef ProgName);
 
 } // namespace clang
 

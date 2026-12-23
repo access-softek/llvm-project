@@ -6,6 +6,7 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "CacheLauncherMode.h"
 #include "cc1depscanProtocol.h"
 #include "clang/Basic/DiagnosticCAS.h"
 #include "clang/Basic/DiagnosticDriver.h"
@@ -44,6 +45,7 @@
 #include "llvm/Support/ScopedDurationTimer.h"
 #include "llvm/Support/Signals.h"
 #include "llvm/Support/ThreadPool.h"
+#include "llvm/Support/TimeProfiler.h"
 #include "llvm/Support/VirtualOutputBackends.h"
 #include "llvm/Support/raw_ostream.h"
 #include "llvm/Support/raw_socket_stream.h"
@@ -520,6 +522,7 @@ static int scanAndUpdateCC1Inline(
     StringRef WorkingDirectory, SmallVectorImpl<const char *> &OutputArgs,
     llvm::function_ref<const char *(const Twine &)> SaveArg,
     const CASOptions &CASOpts, DiagnosticsEngine &Diag, std::string &RootID) {
+  llvm::TimeTraceScope TimeScope("scanAndUpdateCC1Inline");
   auto [DB, Cache] = CASOpts.createDatabases(Diag);
   if (!DB || !Cache)
     return 1;
@@ -563,6 +566,7 @@ static int scanAndUpdateCC1UsingDaemon(
     llvm::function_ref<const char *(const Twine &)> SaveArg,
     std::string &Root) {
   using namespace clang::cc1depscand;
+  llvm::TimeTraceScope TimeScope("scanAndUpdateCC1UsingDaemon", Path);
   auto reportScanFailure = [&](Error E) {
     Diag.Report(diag::err_cas_depscan_failed) << std::move(E);
     return 1;
@@ -572,9 +576,12 @@ static int scanAndUpdateCC1UsingDaemon(
 
   bool NoSpawnDaemon = (bool)Sharing.Path;
   // llvm::dbgs() << "connecting to daemon...\n";
-  auto Daemon = NoSpawnDaemon
-                    ? ScanDaemon::connectToDaemonAndShakeHands(Path)
-                    : ScanDaemon::constructAndShakeHands(Path, Exec, Sharing);
+  auto Daemon = [&] {
+    llvm::TimeTraceScope TimeScope("Depscan Connect");
+    return NoSpawnDaemon
+               ? ScanDaemon::connectToDaemonAndShakeHands(Path)
+               : ScanDaemon::constructAndShakeHands(Path, Exec, Sharing);
+  }();
   if (!Daemon)
     return reportScanFailure(Daemon.takeError());
   CC1DepScanDProtocol Comms(Daemon->getStream());
@@ -590,8 +597,11 @@ static int scanAndUpdateCC1UsingDaemon(
   StringRef FailedReason;
   StringRef RootID;
   StringRef DiagOut;
-  auto E = Comms.getScanResult(Saver, Result, FailedReason, RootID, RawNewArgs,
+  auto E = [&] {
+    llvm::TimeTraceScope TimeScope("Depscan Get Scan Result");
+    return Comms.getScanResult(Saver, Result, FailedReason, RootID, RawNewArgs,
                                DiagOut);
+  }();
   // Send the diagnostics to std::err.
   llvm::errs() << DiagOut;
   if (E)
@@ -743,6 +753,10 @@ int cc1depscan_main(ArrayRef<const char *> Argv, const char *Argv0,
     return 1;
   }
 
+  startTimeTraceIfRequested(Args, Argv0);
+
+  llvm::TimeTraceScope TimeScope("cc1depscan_main");
+
   auto *CC1Args = Args.getLastArg(clang::options::OPT_cc1_args);
   if (!CC1Args) {
     llvm::errs() << "missing -cc1-args option\n";
@@ -824,6 +838,7 @@ struct ScanServer {
   int PidFD = -1;
   /// \p std::nullopt means it runs indefinitely.
   std::optional<unsigned> TimeoutSeconds;
+  std::optional<unsigned> TimeTraceGranularity;
   std::unique_ptr<llvm::ListeningSocket> Listener;
   std::atomic<bool> ShutDown{false};
 
@@ -884,6 +899,7 @@ findLLVMCasBinary(const char *Argv0, llvm::SmallVectorImpl<char> &Storage) {
 
 
 void ScanServer::start(bool Exclusive, ArrayRef<const char *> CASArgs) {
+  llvm::TimeTraceScope TimeScope("ScanServer::start");
   // Parse CAS options and validate if needed.
   DiagnosticOptions DiagOpts;
   DiagnosticsEngine Diags(new DiagnosticIDs(), DiagOpts);
@@ -910,6 +926,8 @@ void ScanServer::start(bool Exclusive, ArrayRef<const char *> CASArgs) {
       llvm::consumeError(std::move(Err));
       return;
     }
+
+    llvm::TimeTraceScope TimeScope("Depscan Validate CAS", CASPath);
     bool Forced = getenv("LLVM_CAS_FORCE_VALIDATION");
     // If `llvm-cas` tool can be located, validate out-of-process. Otherwise do
     // in-process validation.
@@ -1008,6 +1026,13 @@ int ScanServer::listen() {
   auto ServiceLoop = [this, &Service, &NumRunning, &Start,
                       &SecondsSinceLastClose, &SharedOS,
                       &AcceptLock](unsigned I) {
+    if (TimeTraceGranularity.has_value())
+      llvm::timeTraceProfilerInitialize(*TimeTraceGranularity, Argv0);
+    llvm::scope_exit FinishTimeTrace([] {
+      if (llvm::timeTraceProfilerEnabled())
+        llvm::timeTraceProfilerFinishThread();
+    });
+
     std::optional<tooling::DependencyScanningTool> Tool;
     SmallString<256> Message;
     while (true) {
@@ -1030,6 +1055,7 @@ int ScanServer::listen() {
         stream = std::move(*fd);
       }
 
+      llvm::TimeTraceScope RequestScope("Depscan Request");
       cc1depscand::CC1DepScanDProtocol Comms(*stream);
 
       // Explicitly close the socket and clear any errors before the stream is
@@ -1193,7 +1219,8 @@ int ScanServer::listen() {
 
 /// Accepted options are:
 ///
-/// * -run <path> [-long-running] [-cas-args ...]
+/// * -run <path> [-long-running] [-ftime-trace[=<file>]]
+///   [-ftime-trace-granularity=<microseconds>] [-cas-args ...]
 /// Runs the daemon until a timeout is reached without a new connection.
 /// "-long-running" increases the timeout. stdout/stderr are redirected to files
 /// relative to <path>. This is how the clang driver auto-spawns a new daemon.
@@ -1203,7 +1230,8 @@ int ScanServer::listen() {
 /// stdout/stderr redirection. Useful for debugging and for starting a permanent
 /// daemon before directing clang invocations to connect to it.
 ///
-/// * -execute <path> [-cas-args ...] -- <command ...>
+/// * -execute <path> [-ftime-trace[=<file>]]
+///   [-ftime-trace-granularity=<microseconds>] [-cas-args ...] -- <command ...>
 /// Sets up the socket path, sets \p CLANG_CACHE_SCAN_DAEMON_SOCKET_PATH
 /// enviroment variable to the socket path, and executes the provided command.
 /// It exits with the same exit code as the command. Useful for lit testing.
@@ -1235,11 +1263,25 @@ int cc1depscand_main(ArrayRef<const char *> Argv, const char *Argv0, void *MainA
   // particular "build session", to shutdown, then have it stay alive until the
   // session is finished.
   bool LongRunning = false;
+
+  bool TimeTrace = false;
+  unsigned TimeTraceGranularity = 500;
+  StringRef TimeTracePath;
+
   ArrayRef<const char *> CASArgs;
-  for (auto [Index, Arg] : llvm::enumerate(Argv)) {
-    if (StringRef(Arg) == "-long-running") {
+  for (auto [Index, ArgV] : llvm::enumerate(Argv)) {
+    StringRef Arg = ArgV;
+    if (Arg == "-long-running") {
       LongRunning = true;
-    } else if (StringRef(Arg) == "-cas-args") {
+    } else if (Arg == "-ftime-trace") {
+      TimeTrace = true;
+    } else if (Arg.consume_front("-ftime-trace=")) {
+      TimeTrace = true;
+      TimeTracePath = Arg;
+    } else if (Arg.consume_front("-ftime-trace-granularity=")) {
+      if (Arg.getAsInteger(10, TimeTraceGranularity))
+        reportError("invalid -ftime-trace-granularity value '" + Arg + "'");
+    } else if (Arg == "-cas-args") {
       CASArgs = Argv.drop_front(Index + 1);
       break;
     }
@@ -1253,6 +1295,19 @@ int cc1depscand_main(ArrayRef<const char *> Argv, const char *Argv0, void *MainA
       reportError(Twine("cannot create basedir: ") + EC.message());
   }
 
+  if (TimeTrace) {
+    Server.TimeTraceGranularity = TimeTraceGranularity;
+    llvm::timeTraceProfilerInitialize(TimeTraceGranularity, Argv0);
+  }
+  llvm::scope_exit WriteTimeTrace([&] {
+    if (!llvm::timeTraceProfilerEnabled())
+      return;
+    // The trace goes next to the socket unless a path is given.
+    if (Error E = llvm::timeTraceProfilerWrite(TimeTracePath, Server.BasePath))
+      logAllUnhandledErrors(std::move(E), llvm::errs());
+    llvm::timeTraceProfilerCleanup();
+  });
+
   if (Command == "-serve") {
     Server.start(/*Exclusive*/ true, CASArgs);
     return Server.listen();
@@ -1264,7 +1319,14 @@ int cc1depscand_main(ArrayRef<const char *> Argv, const char *Argv0, void *MainA
 
     // Make sure to start the server before executing the command.
     Server.start(/*Exclusive*/ true, CASArgs);
-    std::thread ServerThread([&Server]() { Server.listen(); });
+    std::thread ServerThread([&Server]() {
+      if (Server.TimeTraceGranularity.has_value())
+        llvm::timeTraceProfilerInitialize(*Server.TimeTraceGranularity,
+                                          Server.Argv0);
+      Server.listen();
+      if (llvm::timeTraceProfilerEnabled())
+        llvm::timeTraceProfilerFinishThread();
+    });
 
 #if defined(_WIN32)
     static_cast<void>(::_putenv_s("CLANG_CACHE_SCAN_DAEMON_SOCKET_PATH",
