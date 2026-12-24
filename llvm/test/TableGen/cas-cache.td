@@ -40,7 +40,7 @@
 // RUN: not diff key.1 key.changed
 // RUN: rm -rf inc && mv inc.orig inc
 
-// The scan parses the input, so an include in an inactive preprocessor region
+// The scan lexes the input, so an include in an inactive preprocessor region
 // is not an input: changing the file it names only changes the key when the
 // region is active.
 // RUN: llvm-tblgen --cas-path=cas --cas-print-cache-key -I inc main.td \
@@ -97,6 +97,14 @@
 
 // An error found by the scan is reported by the scan, once, with the include
 // stack.
+// RUN: not llvm-tblgen --cas-path=cas --cas-print-cache-key -I inc \
+// RUN:   scan-error.td 2>&1 \
+// RUN:   | FileCheck %s --check-prefix=SCAN-ERROR --implicit-check-not=error:
+// SCAN-ERROR: Included from scan-error.td:1:
+// SCAN-ERROR: bad-include.td:1:9: error: could not find include file 'missing.td'
+
+// An error found by the parser is reported by the parser, once, with the
+// include stack.
 // RUN: not llvm-tblgen --cas-path=cas -I inc error.td -o error.inc 2>&1 \
 // RUN:   | FileCheck %s --check-prefix=ERROR --implicit-check-not=error:
 // ERROR: Included from error.td:1:
@@ -140,6 +148,12 @@ include "bad.td"
 //--- inc/bad.td
 class Bad;
 def X : Missing;
+
+//--- scan-error.td
+include "bad-include.td"
+
+//--- inc/bad-include.td
+include "missing.td"
 
 //--- warn.td
 class Unused<int X>;
