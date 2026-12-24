@@ -7,7 +7,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "TableGenCache.h"
-#include "TGParser.h"
+#include "TGLexer.h"
 #include "llvm/ADT/ScopeExit.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/CAS/NamedValuesSchema.h"
@@ -17,7 +17,6 @@
 #include "llvm/Support/SourceMgr.h"
 #include "llvm/Support/VirtualFileSystem.h"
 #include "llvm/TableGen/Error.h"
-#include "llvm/TableGen/Record.h"
 
 using namespace llvm;
 using namespace llvm::tablegen;
@@ -57,9 +56,9 @@ tablegen::scanDependencies(IntrusiveRefCntPtr<vfs::FileSystem> FS,
                            std::unique_ptr<MemoryBuffer> MainFile,
                            ArrayRef<std::string> IncludeDirs,
                            ArrayRef<std::string> Macros) {
-  // TableGen reports diagnostics through the global SrcMgr, so the parser has
-  // to use it. Hand it back empty for the run that follows; the records refer
-  // to its buffers, so it is reset after they are destroyed.
+  // TableGen reports diagnostics through the global SrcMgr, so the lexer has
+  // to use it. Hand it back empty for the run that follows; the lexer refers
+  // to its buffers, so it is reset after the lexer is destroyed.
   assert(SrcMgr.getNumBuffers() == 0 && "SrcMgr is in use");
   scope_exit ResetSrcMgr([] { SrcMgr = SourceMgr(); });
 
@@ -69,15 +68,17 @@ tablegen::scanDependencies(IntrusiveRefCntPtr<vfs::FileSystem> FS,
   SrcMgr.setIncludeDirs(IncludeDirs);
   SrcMgr.setVirtualFileSystem(std::move(FS));
 
-  // The parser records each file it includes. Including is all that matters
-  // here, but it is interleaved with building records, so build them too.
-  RecordKeeper Records;
-  TGParser Parser(SrcMgr, Macros, Records,
-                  /*NoWarnOnUnusedTemplateArgs=*/true);
-  if (Parser.ParseFile())
+  // The lexer handles includes and preprocessor directives by itself, so read
+  // all the tokens without parsing them.
+  TGLexer Lexer(SrcMgr, Macros);
+  tgtok::TokKind Kind;
+  do
+    Kind = Lexer.Lex();
+  while (Kind != tgtok::Eof && Kind != tgtok::Error);
+  if (Kind == tgtok::Error)
     return std::nullopt;
-  return std::vector<std::string>(Parser.getDependencies().begin(),
-                                  Parser.getDependencies().end());
+  return std::vector<std::string>(Lexer.getDependencies().begin(),
+                                  Lexer.getDependencies().end());
 }
 
 /// Join \p Strings, terminating each with a NUL.

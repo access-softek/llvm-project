@@ -9,7 +9,7 @@
 // Pieces for caching TableGen invocations in a CAS. Caching an invocation
 // takes these steps (see runCached() in Main.cpp):
 //
-//   1. Dependency scanning: parse the input once to find every file it
+//   1. Dependency scanning: lex the input once to find every file it
 //      includes (scanDependencies()).
 //   2. CAS file system: snapshot the input and those files into the CAS
 //      (cas::snapshotFiles()). The snapshot is part of the cache key.
@@ -81,10 +81,10 @@ struct CacheResult {
 /// by a different TableGen binary are not reused.
 Expected<std::string> hashExecutable(vfs::FileSystem &FS, const char *Argv0);
 
-/// Parse \p MainFile, reading included files from \p FS, and return the files
+/// Lex \p MainFile, reading included files from \p FS, and return the files
 /// it includes, as named in a dependency file.
 ///
-/// Errors are reported, and std::nullopt is returned if parsing fails.
+/// Errors are reported, and std::nullopt is returned if lexing fails.
 /// Warnings are dropped: on a cache miss, the run that follows reports them.
 std::optional<std::vector<std::string>>
 scanDependencies(IntrusiveRefCntPtr<vfs::FileSystem> FS,
