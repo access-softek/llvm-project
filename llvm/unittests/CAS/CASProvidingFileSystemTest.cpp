@@ -11,6 +11,7 @@
 #include "llvm/CAS/ObjectStore.h"
 #include "llvm/Support/VirtualFileSystem.h"
 #include "llvm/Testing/Support/Error.h"
+#include "llvm/Testing/Support/SupportHelpers.h"
 #include "gtest/gtest.h"
 
 using namespace llvm;
@@ -92,6 +93,41 @@ TEST(CASProvidingFileSystemTest, WithCASSupportingFS) {
   std::optional<ObjectProxy> Proxy;
   // The file also ingested into the underlying FS.
   ASSERT_THAT_ERROR(UnderlyingDB->getProxy(ID).moveInto(Proxy), Succeeded());
+}
+
+TEST(CASProvidingFileSystemTest, LargeFileRefMatchesContents) {
+  // The ref of a real file must be the ref of its content, whether it is
+  // read with a null terminator past its end or mapped. Both sizes are over
+  // 16 KB, the smallest file MemoryBuffer maps.
+  const size_t Sizes[] = {
+      // Up to 1 MB: read.
+      64 * 1024 + 123,
+      // Over 1 MB: mapped.
+      2 * 1024 * 1024 + 123,
+  };
+  for (size_t Size : Sizes) {
+    SCOPED_TRACE(Size);
+    std::string Contents(Size, '\0');
+    // 251 does not divide the page size, so no two adjacent pages are equal.
+    for (size_t I = 0; I != Size; ++I)
+      Contents[I] = static_cast<char>(I % 251);
+    unittest::TempFile File("cas-providing-fs", "bin", Contents,
+                            /*Unique*/ true);
+
+    std::shared_ptr<ObjectStore> DB = createInMemoryCAS();
+    std::unique_ptr<vfs::FileSystem> VFS =
+        createCASProvidingFileSystem(DB, vfs::createPhysicalFileSystem());
+    std::unique_ptr<CASBackedFile> F;
+    ASSERT_THAT_ERROR(cast<CASBackedFileSystem>(*VFS)
+                          .openCASBackedFileForRead(File.path())
+                          .moveInto(F),
+                      Succeeded());
+
+    std::optional<ObjectRef> ContentsRef;
+    ASSERT_THAT_ERROR(DB->storeFromString({}, Contents).moveInto(ContentsRef),
+                      Succeeded());
+    EXPECT_EQ(DB->getID(F->getObjectRefForContent()), DB->getID(*ContentsRef));
+  }
 }
 
 TEST(CASProvidingFileSystemTest, ForwardsDirectoryContentRealSources) {
