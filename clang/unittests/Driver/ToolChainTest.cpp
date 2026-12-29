@@ -36,6 +36,13 @@
 using namespace clang;
 using namespace clang::driver;
 
+#ifdef EXPENSIVE_CHECKS
+namespace clang::driver::toolchains {
+extern int getMSVCToolChainCacheMissesForTesting();
+extern void resetMSVCToolChainCacheMissesForTesting();
+} // namespace clang::driver::toolchains
+#endif
+
 namespace {
 
 TEST(ToolChainTest, VFSGCCInstallation) {
@@ -959,6 +966,52 @@ TEST(ToolChainTest, NestedConfigFile) {
     ASSERT_FALSE(C->containsError());
     EXPECT_EQ("/platform-user", TheDriver.SysRoot);
   }
+}
+
+TEST(ToolChainTest, MSVCToolChainCache) {
+  DiagnosticOptions DiagOpts;
+  IntrusiveRefCntPtr<DiagnosticIDs> DiagID = DiagnosticIDs::create();
+  struct TestDiagnosticConsumer : public DiagnosticConsumer {};
+  DiagnosticsEngine Diags(DiagID, DiagOpts, new TestDiagnosticConsumer);
+  auto FS = llvm::makeIntrusiveRefCnt<llvm::vfs::InMemoryFileSystem>();
+  FS->addFile("C:/VC/Tools/MSVC/14.40.00000/include/vcruntime.h", 0,
+              llvm::MemoryBuffer::getMemBuffer(""));
+  const char *Args[] = {
+      "clang-cl",    "--target=x86_64-pc-windows-msvc",
+      "-vctoolsdir", "C:/VC/Tools/MSVC/14.40.00000",
+      "-winsdkdir",  "C:/WinSDK",
+      "-c",          "test.cpp",
+  };
+
+#ifdef EXPENSIVE_CHECKS
+  clang::driver::toolchains::resetMSVCToolChainCacheMissesForTesting();
+#endif
+  Driver FirstDriver("clang-cl", "x86_64-pc-windows-msvc", Diags, "clang", FS);
+  FirstDriver.setCheckInputsExist(false);
+  std::unique_ptr<Compilation> FirstComp(FirstDriver.BuildCompilation(Args));
+  ASSERT_NE(FirstComp, nullptr);
+  const ToolChain &FirstTC = FirstComp->getDefaultToolChain();
+#ifdef EXPENSIVE_CHECKS
+  int FirstMisses =
+      clang::driver::toolchains::getMSVCToolChainCacheMissesForTesting();
+  clang::driver::toolchains::resetMSVCToolChainCacheMissesForTesting();
+#endif
+  Driver SecondDriver("clang-cl", "x86_64-pc-windows-msvc", Diags, "clang", FS);
+  SecondDriver.setCheckInputsExist(false);
+  std::unique_ptr<Compilation> SecondComp(SecondDriver.BuildCompilation(Args));
+  ASSERT_NE(SecondComp, nullptr);
+  const ToolChain &SecondTC = SecondComp->getDefaultToolChain();
+#ifdef EXPENSIVE_CHECKS
+  int SecondMisses =
+      clang::driver::toolchains::getMSVCToolChainCacheMissesForTesting();
+#endif
+  EXPECT_EQ(FirstTC.getTriple(), SecondTC.getTriple());
+#ifdef EXPENSIVE_CHECKS
+  EXPECT_EQ(FirstMisses, 1);
+  EXPECT_EQ(SecondMisses, 0);
+#else
+  GTEST_SKIP() << "Requires LLVM_ENABLE_EXPENSIVE_CHECKS";
+#endif
 }
 
 } // end anonymous namespace.

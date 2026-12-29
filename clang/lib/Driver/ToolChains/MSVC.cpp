@@ -23,6 +23,7 @@
 #include "llvm/Support/Process.h"
 #include "llvm/Support/VirtualFileSystem.h"
 #include "llvm/TargetParser/Host.h"
+#include <atomic>
 #include <cstdio>
 
 #ifdef _WIN32
@@ -525,6 +526,26 @@ void tools::ARM64XObjcopy::ConstructJob(Compilation &C, const JobAction &JA,
                                          Exec, CmdArgs, Inputs, Output));
 }
 
+#ifdef EXPENSIVE_CHECKS
+namespace clang::driver::toolchains {
+
+std::atomic<int> MSVCToolChainCacheMisses{0};
+
+int getMSVCToolChainCacheMissesForTesting() {
+  return MSVCToolChainCacheMisses.load(std::memory_order_relaxed);
+}
+
+void resetMSVCToolChainCacheMissesForTesting() {
+  MSVCToolChainCacheMisses.store(0, std::memory_order_relaxed);
+}
+
+} // namespace clang::driver::toolchains
+#endif
+
+std::mutex MSVCToolChain::CacheMutex;
+std::unordered_map<size_t, std::pair<std::string, llvm::ToolsetLayout>>
+    MSVCToolChain::CacheMap;
+
 MSVCToolChain::MSVCToolChain(const Driver &D, const llvm::Triple &Triple,
                              const ArgList &Args)
     : ToolChain(D, Triple, Args), CudaInstallation(D, Triple, Args),
@@ -543,17 +564,41 @@ MSVCToolChain::MSVCToolChain(const Driver &D, const llvm::Triple &Triple,
   if (Arg *A = Args.getLastArg(options::OPT__SLASH_winsysroot))
     WinSysRoot = A->getValue();
 
-  // Check the command line first, that's the user explicitly telling us what to
-  // use. Check the environment next, in case we're being invoked from a VS
-  // command prompt. Failing that, just try to find the newest Visual Studio
-  // version we can and use its default VC toolchain.
-  llvm::findVCToolChainViaCommandLine(getVFS(), VCToolsDir, VCToolsVersion,
-                                      WinSysRoot, VCToolChainPath, VSLayout) ||
-      llvm::findVCToolChainViaEnvironment(getVFS(), VCToolChainPath,
-                                          VSLayout) ||
-      llvm::findVCToolChainViaSetupConfig(getVFS(), VCToolsVersion,
-                                          VCToolChainPath, VSLayout) ||
-      llvm::findVCToolChainViaRegistry(VCToolChainPath, VSLayout);
+  size_t CacheKey = llvm::hash_combine(VCToolsDir, VCToolsVersion, WinSdkDir,
+                                       WinSdkVersion, WinSysRoot);
+  bool Cached = false;
+  {
+    std::lock_guard<std::mutex> Lock(CacheMutex);
+    auto CacheEntry = CacheMap.find(CacheKey);
+    if (CacheEntry != CacheMap.end()) {
+      VCToolChainPath = CacheEntry->second.first;
+      VSLayout = CacheEntry->second.second;
+      Cached = true;
+    }
+  }
+
+  if (!Cached) {
+#ifdef EXPENSIVE_CHECKS
+    clang::driver::toolchains::MSVCToolChainCacheMisses++;
+#endif
+
+    // Check the command line first, that's the user explicitly telling us what
+    // to use. Check the environment next, in case we're being invoked from a VS
+    // command prompt. Failing that, just try to find the newest Visual Studio
+    // version we can and use its default VC toolchain.
+    llvm::findVCToolChainViaCommandLine(getVFS(), VCToolsDir, VCToolsVersion,
+                                        WinSysRoot, VCToolChainPath,
+                                        VSLayout) ||
+        llvm::findVCToolChainViaEnvironment(getVFS(), VCToolChainPath,
+                                            VSLayout) ||
+        llvm::findVCToolChainViaSetupConfig(getVFS(), VCToolsVersion,
+                                            VCToolChainPath, VSLayout) ||
+        llvm::findVCToolChainViaRegistry(VCToolChainPath, VSLayout);
+    {
+      std::lock_guard<std::mutex> Lock(CacheMutex);
+      CacheMap[CacheKey] = std::make_pair(VCToolChainPath, VSLayout);
+    }
+  }
 
   loadMultilibsFromYAML(Args, D);
 }

@@ -18,6 +18,7 @@
 #include "clang/Driver/ToolChain.h"
 #include "llvm/Frontend/Debug/Options.h"
 #include "llvm/WindowsDriver/MSVCPaths.h"
+#include <mutex>
 
 namespace clang {
 namespace driver {
@@ -169,6 +170,9 @@ private:
   LazyDetector<RocmInstallationDetector> RocmInstallation;
   LazyDetector<SYCLInstallationDetector> SYCLInstallation;
   mutable std::unique_ptr<tools::ARM64XObjcopy> Objcopy;
+  static std::mutex CacheMutex;
+  static std::unordered_map<size_t, std::pair<std::string, llvm::ToolsetLayout>>
+      CacheMap;
 };
 
 } // end namespace toolchains
